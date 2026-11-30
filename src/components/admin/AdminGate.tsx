@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { ArrowLeft, Lock, ShieldCheck } from 'lucide-react';
+import { ArrowLeft, Eye, EyeOff, Lock, ShieldCheck } from 'lucide-react';
 import { useStore } from '../../context/StoreContext.tsx';
+import { adminFetch } from '../../lib/adminApi.ts';
 import { AdminDashboard } from './AdminDashboard.tsx';
 
 interface AuthStatusResponse {
@@ -17,7 +18,7 @@ export function AdminGate() {
   const { lang, navigate } = useStore();
   const isAr = lang === 'ar';
 
-  // Bearer session token kept strictly in React memory (never localStorage/sessionStorage)
+  // Optional Bearer token in React memory alongside HttpOnly session cookie
   const [sessionToken, setSessionToken] = useState<string | null>(null);
   const [status, setStatus] = useState<AuthStatusResponse | null>(null);
   const [loadingStatus, setLoadingStatus] = useState(true);
@@ -27,33 +28,57 @@ export function AdminGate() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
 
   const getToken = useCallback(async () => sessionToken, [sessionToken]);
 
-  const checkStatus = useCallback(async (tokenOverride?: string | null) => {
-    setLoadingStatus(true);
-    setAuthError(null);
-    try {
-      const tokenToUse =
-        tokenOverride !== undefined ? tokenOverride : sessionToken;
-      const res = await fetch('/api/admin/auth-status', {
-        headers: tokenToUse ? { Authorization: `Bearer ${tokenToUse}` } : {},
-      });
-      if (!res.ok) throw new Error('Unable to verify access status.');
-      const data: AuthStatusResponse = await res.json();
-      setStatus(data);
-    } catch (err) {
-      setAuthError(
-        err instanceof Error ? err.message : 'Authentication check failed.'
-      );
-    } finally {
-      setLoadingStatus(false);
-    }
-  }, [sessionToken]);
+  const checkStatus = useCallback(
+    async (tokenOverride?: string | null) => {
+      setLoadingStatus(true);
+      setAuthError(null);
+      try {
+        const tokenToUse =
+          tokenOverride !== undefined ? tokenOverride : sessionToken;
+        const res = await adminFetch('/api/admin/auth-status', {}, tokenToUse);
+        if (!res.ok) throw new Error('Unable to verify access status.');
+        const data: AuthStatusResponse = await res.json();
+        setStatus(data);
+      } catch (err) {
+        setAuthError(
+          err instanceof Error ? err.message : 'Authentication check failed.'
+        );
+      } finally {
+        setLoadingStatus(false);
+      }
+    },
+    [sessionToken]
+  );
 
   useEffect(() => {
     checkStatus();
   }, [checkStatus]);
+
+  useEffect(() => {
+    let meta = document.querySelector<HTMLMetaElement>('meta[name="robots"]');
+    const created = !meta;
+    const prevContent = meta?.getAttribute('content') ?? null;
+    if (!meta) {
+      meta = document.createElement('meta');
+      meta.name = 'robots';
+      document.head.appendChild(meta);
+    }
+    meta.content = 'noindex, nofollow';
+    return () => {
+      if (!meta) return;
+      if (created) {
+        meta.remove();
+      } else if (prevContent !== null) {
+        meta.content = prevContent;
+      } else {
+        meta.removeAttribute('content');
+      }
+    };
+  }, []);
 
   const handleClaimOwner = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -77,7 +102,7 @@ export function AdminGate() {
 
     setSubmitting(true);
     try {
-      const res = await fetch('/api/admin/claim-owner', {
+      const res = await adminFetch('/api/admin/claim-owner', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email: email.trim(), password }),
@@ -86,10 +111,10 @@ export function AdminGate() {
       if (!res.ok) {
         throw new Error(data.error || 'Could not initialize owner account.');
       }
-      setSessionToken(data.token);
+      setSessionToken(data.token ?? null);
       setPassword('');
       setConfirmPassword('');
-      await checkStatus(data.token);
+      await checkStatus(data.token ?? null);
     } catch (err) {
       setAuthError(err instanceof Error ? err.message : 'Setup failed.');
     } finally {
@@ -102,7 +127,7 @@ export function AdminGate() {
     setAuthError(null);
     setSubmitting(true);
     try {
-      const res = await fetch('/api/admin/login', {
+      const res = await adminFetch('/api/admin/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email: email.trim(), password }),
@@ -111,10 +136,11 @@ export function AdminGate() {
       if (!res.ok) {
         throw new Error(data.error || 'Invalid credentials.');
       }
-      setSessionToken(data.token);
+      setSessionToken(data.token ?? null);
       setPassword('');
-      await checkStatus(data.token);
+      await checkStatus(data.token ?? null);
     } catch (err) {
+      setPassword('');
       setAuthError(err instanceof Error ? err.message : 'Login failed.');
     } finally {
       setSubmitting(false);
@@ -122,17 +148,13 @@ export function AdminGate() {
   };
 
   const handleSignOut = async () => {
-    if (sessionToken) {
-      try {
-        await fetch('/api/admin/logout', {
-          method: 'POST',
-          headers: { Authorization: `Bearer ${sessionToken}` },
-        });
-      } catch {
-        // Ignore network errors on sign out
-      }
+    try {
+      await adminFetch('/api/admin/logout', { method: 'POST' }, sessionToken);
+    } catch {
+      // Ignore network errors on sign out
     }
     setSessionToken(null);
+    setPassword('');
     await checkStatus(null);
   };
 
@@ -151,7 +173,7 @@ export function AdminGate() {
     );
   }
 
-  if (status?.isOwner && sessionToken) {
+  if (status?.isOwner && status?.authenticated) {
     return (
       <AdminDashboard
         getToken={getToken}
@@ -211,6 +233,7 @@ export function AdminGate() {
               <input
                 type="email"
                 required
+                autoComplete="email"
                 dir="ltr"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
@@ -223,15 +246,26 @@ export function AdminGate() {
               <label className="block text-xs font-semibold text-[#111111] mb-1.5">
                 {isAr ? 'كلمة المرور (8 أحرف على الأقل)' : 'Mot de passe (8 caractères min.)'} *
               </label>
-              <input
-                type="password"
-                required
-                minLength={8}
-                dir="ltr"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                className="w-full border border-[#EAEAEA] px-3.5 py-2.5 text-sm focus:outline-none focus:border-[#111111]"
-              />
+              <div className="relative">
+                <input
+                  type={showPassword ? 'text' : 'password'}
+                  required
+                  minLength={8}
+                  autoComplete="new-password"
+                  dir="ltr"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  className="w-full border border-[#EAEAEA] px-3.5 py-2.5 pe-10 text-sm focus:outline-none focus:border-[#111111]"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((v) => !v)}
+                  aria-label={showPassword ? 'Hide password' : 'Show password'}
+                  className="absolute end-3 top-1/2 -translate-y-1/2 text-neutral-400 hover:text-[#111111]"
+                >
+                  {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
             </div>
 
             <div>
@@ -239,9 +273,10 @@ export function AdminGate() {
                 {isAr ? 'تأكيد كلمة المرور' : 'Confirmer le mot de passe'} *
               </label>
               <input
-                type="password"
+                type={showPassword ? 'text' : 'password'}
                 required
                 minLength={8}
+                autoComplete="new-password"
                 dir="ltr"
                 value={confirmPassword}
                 onChange={(e) => setConfirmPassword(e.target.value)}
@@ -276,6 +311,7 @@ export function AdminGate() {
               <input
                 type="email"
                 required
+                autoComplete="email"
                 dir="ltr"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
@@ -288,14 +324,25 @@ export function AdminGate() {
               <label className="block text-xs font-semibold text-[#111111] mb-1.5">
                 {isAr ? 'كلمة المرور' : 'Mot de passe'} *
               </label>
-              <input
-                type="password"
-                required
-                dir="ltr"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                className="w-full border border-[#EAEAEA] px-3.5 py-2.5 text-sm focus:outline-none focus:border-[#111111]"
-              />
+              <div className="relative">
+                <input
+                  type={showPassword ? 'text' : 'password'}
+                  required
+                  autoComplete="current-password"
+                  dir="ltr"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  className="w-full border border-[#EAEAEA] px-3.5 py-2.5 pe-10 text-sm focus:outline-none focus:border-[#111111]"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((v) => !v)}
+                  aria-label={showPassword ? 'Hide password' : 'Show password'}
+                  className="absolute end-3 top-1/2 -translate-y-1/2 text-neutral-400 hover:text-[#111111]"
+                >
+                  {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
             </div>
 
             <button

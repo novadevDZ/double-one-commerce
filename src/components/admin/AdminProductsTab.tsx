@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Eye, EyeOff, Plus, Trash2, Upload, X } from 'lucide-react';
 import type { Category, Language, Product } from '../../types/store.ts';
+import { adminFetch } from '../../lib/adminApi.ts';
 import { formatDzd } from '../../lib/i18n.ts';
 import { SafeImage } from '../shared/SafeImage.tsx';
 
@@ -101,14 +102,15 @@ export function AdminProductsTab({
     reader.onload = async () => {
       try {
         const token = await getToken();
-        const res = await fetch('/api/admin/upload-image', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${token}`,
+        const res = await adminFetch(
+          '/api/admin/upload-image',
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ dataUrl: reader.result }),
           },
-          body: JSON.stringify({ dataUrl: reader.result }),
-        });
+          token
+        );
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || 'Upload failed');
         setImageUrl(data.url);
@@ -126,27 +128,28 @@ export function AdminProductsTab({
     try {
       const token = await getToken();
       if (editingProduct) {
-        const res = await fetch(`/api/admin/products/${editingProduct.id}`, {
-          method: 'PATCH',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${token}`,
+        const res = await adminFetch(
+          `/api/admin/products/${editingProduct.id}`,
+          {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              categoryId,
+              nameFr,
+              nameAr,
+              descriptionFr,
+              descriptionAr,
+              basePriceDzd: Number(basePriceDzd),
+              fitType,
+              isPublished,
+              isNewArrival,
+              isFeatured,
+              isDemoData,
+              imageUrl,
+            }),
           },
-          body: JSON.stringify({
-            categoryId,
-            nameFr,
-            nameAr,
-            descriptionFr,
-            descriptionAr,
-            basePriceDzd: Number(basePriceDzd),
-            fitType,
-            isPublished,
-            isNewArrival,
-            isFeatured,
-            isDemoData,
-            imageUrl,
-          }),
-        });
+          token
+        );
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || 'Update failed');
       } else {
@@ -156,37 +159,38 @@ export function AdminProductsTab({
             .toLowerCase()
             .replace(/[^a-z0-9]+/g, '-')
             .replace(/(^-|-$)/g, '');
-        const res = await fetch('/api/admin/products', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${token}`,
+        const res = await adminFetch(
+          '/api/admin/products',
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              slug: computedSlug,
+              categoryId,
+              nameFr,
+              nameAr,
+              descriptionFr,
+              descriptionAr,
+              basePriceDzd: Number(basePriceDzd),
+              fitType,
+              isPublished,
+              isNewArrival,
+              isFeatured,
+              isDemoData,
+              imageUrl,
+              initialVariant: {
+                sku: initSku.trim(),
+                size: initSize.trim(),
+                colorFr: initColorFr.trim(),
+                colorAr: initColorAr.trim(),
+                colorHex: initColorHex,
+                quantityOnHand: Number(initStock),
+                lowStockThreshold: 3,
+              },
+            }),
           },
-          body: JSON.stringify({
-            slug: computedSlug,
-            categoryId,
-            nameFr,
-            nameAr,
-            descriptionFr,
-            descriptionAr,
-            basePriceDzd: Number(basePriceDzd),
-            fitType,
-            isPublished,
-            isNewArrival,
-            isFeatured,
-            isDemoData,
-            imageUrl,
-            initialVariant: {
-              sku: initSku.trim(),
-              size: initSize.trim(),
-              colorFr: initColorFr.trim(),
-              colorAr: initColorAr.trim(),
-              colorHex: initColorHex,
-              quantityOnHand: Number(initStock),
-              lowStockThreshold: 3,
-            },
-          }),
-        });
+          token
+        );
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || 'Creation failed');
       }
@@ -202,23 +206,21 @@ export function AdminProductsTab({
 
   const handleTogglePublish = async (p: Product) => {
     const token = await getToken();
-    await fetch(`/api/admin/products/${p.id}`, {
-      method: 'PATCH',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`,
+    await adminFetch(
+      `/api/admin/products/${p.id}`,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ isPublished: !p.isPublished }),
       },
-      body: JSON.stringify({ isPublished: !p.isPublished }),
-    });
+      token
+    );
     await onReload();
   };
 
   const handleDeleteProduct = async (p: Product) => {
     const token = await getToken();
-    await fetch(`/api/admin/products/${p.id}`, {
-      method: 'DELETE',
-      headers: { Authorization: `Bearer ${token}` },
-    });
+    await adminFetch(`/api/admin/products/${p.id}`, { method: 'DELETE' }, token);
     await onReload();
   };
 
@@ -229,23 +231,24 @@ export function AdminProductsTab({
     const fd = new FormData(e.currentTarget);
     try {
       const token = await getToken();
-      const res = await fetch('/api/admin/variants', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
+      const res = await adminFetch(
+        '/api/admin/variants',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            productId: variantProduct.id,
+            sku: String(fd.get('sku') || '').trim(),
+            size: String(fd.get('size') || '').trim(),
+            colorFr: String(fd.get('colorFr') || '').trim(),
+            colorAr: String(fd.get('colorAr') || '').trim(),
+            colorHex: String(fd.get('colorHex') || '#111111'),
+            quantityOnHand: Number(fd.get('qty') || 0),
+            lowStockThreshold: 3,
+          }),
         },
-        body: JSON.stringify({
-          productId: variantProduct.id,
-          sku: String(fd.get('sku') || '').trim(),
-          size: String(fd.get('size') || '').trim(),
-          colorFr: String(fd.get('colorFr') || '').trim(),
-          colorAr: String(fd.get('colorAr') || '').trim(),
-          colorHex: String(fd.get('colorHex') || '#111111'),
-          quantityOnHand: Number(fd.get('qty') || 0),
-          lowStockThreshold: 3,
-        }),
-      });
+        token
+      );
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Failed to add variant');
       setVariantProduct(null);
@@ -257,10 +260,11 @@ export function AdminProductsTab({
 
   const handleDeleteVariant = async (variantId: string) => {
     const token = await getToken();
-    await fetch(`/api/admin/variants/${variantId}`, {
-      method: 'DELETE',
-      headers: { Authorization: `Bearer ${token}` },
-    });
+    await adminFetch(
+      `/api/admin/variants/${variantId}`,
+      { method: 'DELETE' },
+      token
+    );
     await onReload();
   };
 

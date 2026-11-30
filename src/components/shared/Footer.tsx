@@ -99,18 +99,6 @@ export function Footer() {
             <p className="text-xs text-neutral-400 leading-relaxed">
               {t.footer.demoNotice}
             </p>
-            <div className="pt-2">
-              <a
-                href="/admin"
-                onClick={(e) => {
-                  e.preventDefault();
-                  navigate('/admin');
-                }}
-                className="text-xs font-medium text-neutral-300 underline underline-offset-4 hover:text-white"
-              >
-                {t.nav.owner}
-              </a>
-            </div>
           </div>
         </div>
 

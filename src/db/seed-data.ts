@@ -536,6 +536,15 @@ export async function ensureSeededOnce(): Promise<void> {
           const migrationsFolder = path.resolve(process.cwd(), 'drizzle');
           await migrate(db, { migrationsFolder });
         }
+        await pool.query(`
+          CREATE TABLE IF NOT EXISTS "auth_attempts" (
+            "id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
+            "attempt_key" text NOT NULL,
+            "attempted_at" timestamp DEFAULT now() NOT NULL
+          );
+          CREATE INDEX IF NOT EXISTS "auth_attempts_key_time_idx"
+            ON "auth_attempts" USING btree ("attempt_key", "attempted_at");
+        `);
         const [{ value }] = await db.select({ value: count() }).from(categories);
         if (value === 0) {
           await seedDatabase();

@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Upload } from 'lucide-react';
 import type { Language, StoreSettings } from '../../types/store.ts';
+import { adminFetch } from '../../lib/adminApi.ts';
 
 export function AdminSettingsTab({
   settings,
@@ -26,14 +27,15 @@ export function AdminSettingsTab({
     reader.onload = async () => {
       try {
         const token = await getToken();
-        const res = await fetch('/api/admin/upload-image', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${token}`,
+        const res = await adminFetch(
+          '/api/admin/upload-image',
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ dataUrl: reader.result }),
           },
-          body: JSON.stringify({ dataUrl: reader.result }),
-        });
+          token
+        );
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || 'Logo upload failed');
         setForm((prev) => ({ ...prev, logoUrl: data.url }));
@@ -51,31 +53,32 @@ export function AdminSettingsTab({
     setError(null);
     try {
       const token = await getToken();
-      const res = await fetch('/api/admin/settings', {
-        method: 'PUT',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
+      const res = await adminFetch(
+        '/api/admin/settings',
+        {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            storeName: form.storeName,
+            logoUrl: form.logoUrl,
+            instagramHandle: form.instagramHandle,
+            instagramUrl: form.instagramUrl,
+            locationFr: form.locationFr,
+            locationAr: form.locationAr,
+            contactPhone: form.contactPhone,
+            contactEmail: form.contactEmail,
+            announcementFr: form.announcementFr,
+            announcementAr: form.announcementAr,
+            currency: form.currency,
+            defaultDeliveryFeeDzd: Number(form.defaultDeliveryFeeDzd),
+            algiersDeliveryFeeDzd: Number(form.algiersDeliveryFeeDzd),
+            freeDeliveryThresholdDzd: Number(form.freeDeliveryThresholdDzd),
+            deliveryEnabled: form.deliveryEnabled,
+            storeOpen: form.storeOpen,
+          }),
         },
-        body: JSON.stringify({
-          storeName: form.storeName,
-          logoUrl: form.logoUrl,
-          instagramHandle: form.instagramHandle,
-          instagramUrl: form.instagramUrl,
-          locationFr: form.locationFr,
-          locationAr: form.locationAr,
-          contactPhone: form.contactPhone,
-          contactEmail: form.contactEmail,
-          announcementFr: form.announcementFr,
-          announcementAr: form.announcementAr,
-          currency: form.currency,
-          defaultDeliveryFeeDzd: Number(form.defaultDeliveryFeeDzd),
-          algiersDeliveryFeeDzd: Number(form.algiersDeliveryFeeDzd),
-          freeDeliveryThresholdDzd: Number(form.freeDeliveryThresholdDzd),
-          deliveryEnabled: form.deliveryEnabled,
-          storeOpen: form.storeOpen,
-        }),
-      });
+        token
+      );
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Failed to save settings');
       setSavedMsg(isAr ? 'تم حفظ الإعدادات بنجاح.' : 'Paramètres enregistrés.');

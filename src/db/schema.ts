@@ -43,6 +43,18 @@ export const adminSessions = pgTable(
   (table) => [index('admin_sessions_user_idx').on(table.userId)]
 );
 
+export const authAttempts = pgTable(
+  'auth_attempts',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    attemptKey: text('attempt_key').notNull(),
+    attemptedAt: timestamp('attempted_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('auth_attempts_key_time_idx').on(table.attemptKey, table.attemptedAt),
+  ]
+);
+
 export const categories = pgTable('categories', {
   id: uuid('id').defaultRandom().primaryKey(),
   slug: text('slug').notNull().unique(),

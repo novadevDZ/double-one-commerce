@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Minus, Plus } from 'lucide-react';
 import type { InventoryMovementRow, Language, Product } from '../../types/store.ts';
+import { adminFetch } from '../../lib/adminApi.ts';
 
 export function AdminInventoryTab({
   products,
@@ -29,14 +30,15 @@ export function AdminInventoryTab({
     setError(null);
     try {
       const token = await getToken();
-      const res = await fetch('/api/admin/inventory/adjust', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
+      const res = await adminFetch(
+        '/api/admin/inventory/adjust',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ variantId, delta, reason, note }),
         },
-        body: JSON.stringify({ variantId, delta, reason, note }),
-      });
+        token
+      );
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Adjustment failed');
       await onReload();

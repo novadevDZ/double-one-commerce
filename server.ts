@@ -4,12 +4,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import express from 'express';
 import type { Request, Response } from 'express';
-import { and, asc, desc, eq, inArray, lt, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, inArray, lt, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from './src/db/index.ts';
 import {
   addresses,
   adminSessions,
+  authAttempts,
   categories,
   customers,
   inventory,
@@ -33,6 +34,7 @@ import {
   verifyPassword,
 } from './src/lib/password.ts';
 import {
+  ORDER_STATUSES,
   categoryCreateSchema,
   checkoutSchema,
   inventoryAdjustSchema,
@@ -43,6 +45,8 @@ import {
   variantCreateSchema,
 } from './src/lib/validations.ts';
 import {
+  ADMIN_SESSION_COOKIE,
+  extractSessionToken,
   requireOwnerAuth,
   verifyOwnerSessionToken,
   type AuthRequest,
@@ -544,26 +548,130 @@ app.post('/api/orders', async (req: Request, res: Response) => {
 // ADMIN AUTHENTICATION (SINGLE OWNER EMAIL + PASSWORD, NO GOOGLE AUTH)
 // ============================================================================
 
-const authRateLimits = new Map<string, number[]>();
-function checkAuthRateLimit(ip: string): boolean {
-  const now = Date.now();
-  const windowMs = 5 * 60 * 1000;
-  const maxAttempts = 12;
-  const timestamps = (authRateLimits.get(ip) || []).filter(
-    (t) => now - t < windowMs
+// Prevent caching or indexing of any /api/admin endpoint
+app.use('/api/admin', (_req, res, next) => {
+  res.setHeader(
+    'Cache-Control',
+    'no-store, no-cache, must-revalidate, private'
   );
-  if (timestamps.length >= maxAttempts) {
-    authRateLimits.set(ip, timestamps);
-    return false;
+  res.setHeader('Pragma', 'no-cache');
+  res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+  next();
+});
+
+const AUTH_WINDOW_MS = 15 * 60 * 1000;
+const AUTH_MAX_ATTEMPTS = 8;
+
+async function isAuthRateLimited(ip: string, email?: string): Promise<boolean> {
+  const now = Date.now();
+  const cutoff = new Date(now - AUTH_WINDOW_MS);
+  const cleanupCutoff = new Date(now - 60 * 60 * 1000);
+
+  await db
+    .delete(authAttempts)
+    .where(lt(authAttempts.attemptedAt, cleanupCutoff));
+
+  const keys = [`ip:${ip}`];
+  if (email) {
+    keys.push(`email:${email.trim().toLowerCase()}`);
   }
-  timestamps.push(now);
-  authRateLimits.set(ip, timestamps);
-  return true;
+
+  const recentRows = await db
+    .select({ attemptKey: authAttempts.attemptKey })
+    .from(authAttempts)
+    .where(
+      and(
+        inArray(authAttempts.attemptKey, keys),
+        gt(authAttempts.attemptedAt, cutoff)
+      )
+    );
+
+  const ipCount = recentRows.filter((r) => r.attemptKey === `ip:${ip}`).length;
+  const emailCount = email
+    ? recentRows.filter(
+        (r) => r.attemptKey === `email:${email.trim().toLowerCase()}`
+      ).length
+    : 0;
+
+  return ipCount >= AUTH_MAX_ATTEMPTS || emailCount >= AUTH_MAX_ATTEMPTS;
 }
 
-const ownerCredentialsSchema = z.object({
+async function recordAuthFailure(ip: string, email?: string): Promise<void> {
+  const entries = [{ attemptKey: `ip:${ip}` }];
+  if (email) {
+    entries.push({ attemptKey: `email:${email.trim().toLowerCase()}` });
+  }
+  await db.insert(authAttempts).values(entries);
+}
+
+async function clearAuthFailures(ip: string, email?: string): Promise<void> {
+  if (email) {
+    await db
+      .delete(authAttempts)
+      .where(
+        or(
+          eq(authAttempts.attemptKey, `ip:${ip}`),
+          eq(authAttempts.attemptKey, `email:${email.trim().toLowerCase()}`)
+        )
+      );
+  } else {
+    await db
+      .delete(authAttempts)
+      .where(eq(authAttempts.attemptKey, `ip:${ip}`));
+  }
+}
+
+function isHttpsRequest(req: Request): boolean {
+  if (req.secure) return true;
+  const proto = String(req.headers['x-forwarded-proto'] || '')
+    .split(',')[0]
+    .trim()
+    .toLowerCase();
+  return proto === 'https';
+}
+
+function setAdminSessionCookie(req: Request, res: Response, token: string): void {
+  const secure = isHttpsRequest(req);
+  const parts = [
+    `${ADMIN_SESSION_COOKIE}=${encodeURIComponent(token)}`,
+    'Path=/api/admin',
+    'HttpOnly',
+    'Max-Age=86400',
+  ];
+  if (secure) {
+    parts.push('Secure', 'SameSite=None', 'Partitioned');
+  } else {
+    parts.push('SameSite=Lax');
+  }
+  res.setHeader('Set-Cookie', parts.join('; '));
+}
+
+function clearAdminSessionCookie(req: Request, res: Response): void {
+  const secure = isHttpsRequest(req);
+  const parts = [
+    `${ADMIN_SESSION_COOKIE}=`,
+    'Path=/api/admin',
+    'HttpOnly',
+    'Max-Age=0',
+  ];
+  if (secure) {
+    parts.push('Secure', 'SameSite=None', 'Partitioned');
+  } else {
+    parts.push('SameSite=Lax');
+  }
+  res.setHeader('Set-Cookie', parts.join('; '));
+}
+
+const uuidParamSchema = z.string().uuid();
+
+const claimCredentialsSchema = z.object({
   email: z.string().trim().email().max(160),
   password: z.string().min(8).max(128),
+});
+
+const loginCredentialsSchema = z.object({
+  email: z.string().trim().email().max(160),
+  password: z.string().min(1).max(128),
 });
 
 async function createOwnerSession(userId: number): Promise<string> {
@@ -632,35 +740,43 @@ app.get('/api/admin/auth-status', async (req: Request, res: Response) => {
 
 app.post('/api/admin/claim-owner', async (req: Request, res: Response) => {
   const clientIp = req.ip || 'unknown';
-  if (!checkAuthRateLimit(clientIp)) {
-    return res
-      .status(429)
-      .json({ error: 'Too many attempts. Please wait a few minutes.' });
-  }
-
-  const parsed = ownerCredentialsSchema.safeParse(req.body);
-  if (!parsed.success) {
-    return res.status(400).json({
-      error: 'Valid owner email and password (minimum 8 characters) are required.',
-    });
-  }
-
-  const callerEmail = parsed.data.email.trim().toLowerCase();
-  const ownerEmailEnv = process.env.OWNER_EMAIL?.trim().toLowerCase();
-  if (ownerEmailEnv && callerEmail !== ownerEmailEnv) {
-    return res.status(403).json({
-      error: 'Only the configured owner email is permitted to claim this workspace.',
-    });
-  }
-
-  if (process.env.OWNER_PASSWORD?.trim()) {
-    return res.status(409).json({
-      error: 'Owner credentials are already configured via environment variables.',
-    });
-  }
+  const rawEmail =
+    typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
 
   try {
     await ensureSeededOnce();
+    if (await isAuthRateLimited(clientIp, rawEmail || undefined)) {
+      return res
+        .status(429)
+        .json({ error: 'Too many attempts. Please wait 15 minutes.' });
+    }
+
+    const parsed = claimCredentialsSchema.safeParse(req.body);
+    if (!parsed.success) {
+      await recordAuthFailure(clientIp, rawEmail || undefined);
+      return res.status(400).json({
+        error:
+          'Valid owner email and password (minimum 8 characters) are required.',
+      });
+    }
+
+    const callerEmail = parsed.data.email.trim().toLowerCase();
+    const ownerEmailEnv = process.env.OWNER_EMAIL?.trim().toLowerCase();
+    if (ownerEmailEnv && callerEmail !== ownerEmailEnv) {
+      await recordAuthFailure(clientIp, callerEmail);
+      return res.status(403).json({
+        error:
+          'Only the configured owner email is permitted to claim this workspace.',
+      });
+    }
+
+    if (process.env.OWNER_PASSWORD?.trim()) {
+      return res.status(409).json({
+        error:
+          'Owner credentials are already configured via environment variables.',
+      });
+    }
+
     const passwordHash = await hashPassword(parsed.data.password);
     const result = await db.transaction(async (tx) => {
       const existing = await tx
@@ -699,13 +815,16 @@ app.post('/api/admin/claim-owner', async (req: Request, res: Response) => {
     });
 
     if (result.conflict) {
+      await recordAuthFailure(clientIp, callerEmail);
       return res.status(409).json({
         error:
           'An owner account is already registered. Public registration is disabled.',
       });
     }
 
+    await clearAuthFailures(clientIp, callerEmail);
     const token = await createOwnerSession(result.owner.id);
+    setAdminSessionCookie(req, res, token);
     return res.status(201).json({
       claimed: true,
       token,
@@ -719,47 +838,49 @@ app.post('/api/admin/claim-owner', async (req: Request, res: Response) => {
 
 app.post('/api/admin/login', async (req: Request, res: Response) => {
   const clientIp = req.ip || 'unknown';
-  if (!checkAuthRateLimit(clientIp)) {
-    return res
-      .status(429)
-      .json({ error: 'Too many login attempts. Please wait a few minutes.' });
-  }
-
-  const parsed = ownerCredentialsSchema.safeParse(req.body);
-  if (!parsed.success) {
-    return res
-      .status(400)
-      .json({ error: 'Valid owner email and password are required.' });
-  }
-
-  const callerEmail = parsed.data.email.trim().toLowerCase();
-  const ownerEmailEnv = process.env.OWNER_EMAIL?.trim().toLowerCase();
-  const envPassword = process.env.OWNER_PASSWORD?.trim();
-
-  if (ownerEmailEnv && callerEmail !== ownerEmailEnv) {
-    return res.status(403).json({
-      error: 'Access denied: only the single authorized owner email may sign in.',
-    });
-  }
+  const rawEmail =
+    typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
 
   try {
     await ensureSeededOnce();
+    if (await isAuthRateLimited(clientIp, rawEmail || undefined)) {
+      return res
+        .status(429)
+        .json({ error: 'Too many login attempts. Please wait 15 minutes.' });
+    }
+
+    const parsed = loginCredentialsSchema.safeParse(req.body);
+    if (!parsed.success) {
+      await recordAuthFailure(clientIp, rawEmail || undefined);
+      return res
+        .status(400)
+        .json({ error: 'Valid owner email and password are required.' });
+    }
+
+    const callerEmail = parsed.data.email.trim().toLowerCase();
+    const ownerEmailEnv = process.env.OWNER_EMAIL?.trim().toLowerCase();
+    const envPassword = process.env.OWNER_PASSWORD?.trim();
+
+    if (ownerEmailEnv && callerEmail !== ownerEmailEnv) {
+      if (envPassword) {
+        safeEqualStrings(parsed.data.password, envPassword);
+      }
+      await recordAuthFailure(clientIp, callerEmail);
+      return res.status(401).json({ error: 'Invalid owner credentials.' });
+    }
+
     const existingOwners = await db
       .select()
       .from(users)
       .where(eq(users.role, 'owner'));
     let owner = existingOwners[0] ?? null;
 
-    if (owner && owner.email.toLowerCase() !== callerEmail) {
-      return res.status(403).json({
-        error: 'Access denied: only the single authorized owner email may sign in.',
-      });
-    }
-
     if (envPassword) {
       if (!safeEqualStrings(parsed.data.password, envPassword)) {
+        await recordAuthFailure(clientIp, callerEmail);
         return res.status(401).json({ error: 'Invalid owner credentials.' });
       }
+
       if (!owner) {
         const [inserted] = await db
           .insert(users)
@@ -771,20 +892,45 @@ app.post('/api/admin/login', async (req: Request, res: Response) => {
           })
           .returning();
         owner = inserted;
+      } else if (owner.email.toLowerCase() !== callerEmail) {
+        if (ownerEmailEnv) {
+          // Sync authoritative env OWNER_EMAIL and invalidate prior sessions
+          await db
+            .delete(adminSessions)
+            .where(eq(adminSessions.userId, owner.id));
+          const [updated] = await db
+            .update(users)
+            .set({ email: callerEmail, updatedAt: new Date() })
+            .where(eq(users.id, owner.id))
+            .returning();
+          owner = updated;
+        } else {
+          await recordAuthFailure(clientIp, callerEmail);
+          return res.status(401).json({ error: 'Invalid owner credentials.' });
+        }
       }
     } else {
       if (!owner || !owner.passwordHash) {
         return res.status(403).json({
-          error: 'Owner account is not initialized yet. Complete first-run setup.',
+          error:
+            'Owner account is not initialized yet. Complete first-run setup.',
         });
+      }
+      if (owner.email.toLowerCase() !== callerEmail) {
+        await verifyPassword(parsed.data.password, owner.passwordHash);
+        await recordAuthFailure(clientIp, callerEmail);
+        return res.status(401).json({ error: 'Invalid owner credentials.' });
       }
       const valid = await verifyPassword(parsed.data.password, owner.passwordHash);
       if (!valid) {
+        await recordAuthFailure(clientIp, callerEmail);
         return res.status(401).json({ error: 'Invalid owner credentials.' });
       }
     }
 
+    await clearAuthFailures(clientIp, callerEmail);
     const token = await createOwnerSession(owner.id);
+    setAdminSessionCookie(req, res, token);
     return res.json({
       token,
       email: owner.email,
@@ -798,19 +944,18 @@ app.post('/api/admin/login', async (req: Request, res: Response) => {
 
 app.post('/api/admin/logout', async (req: Request, res: Response) => {
   try {
-    const authHeader = req.headers.authorization;
-    if (authHeader && authHeader.startsWith('Bearer ')) {
-      const token = authHeader.slice(7).trim();
-      if (token) {
-        const tokenHash = hashSessionToken(token);
-        await db
-          .delete(adminSessions)
-          .where(eq(adminSessions.tokenHash, tokenHash));
-      }
+    const { token } = extractSessionToken(req);
+    if (token) {
+      const tokenHash = hashSessionToken(token);
+      await db
+        .delete(adminSessions)
+        .where(eq(adminSessions.tokenHash, tokenHash));
     }
+    clearAdminSessionCookie(req, res);
     res.json({ ok: true });
   } catch (error) {
     console.error('Logout error:', error);
+    clearAdminSessionCookie(req, res);
     res.status(500).json({ error: 'Logout failed.' });
   }
 });
@@ -1086,7 +1231,11 @@ app.patch(
   '/api/admin/products/:id',
   requireOwnerAuth,
   async (req: AuthRequest, res: Response) => {
-    const id = String(req.params.id || '');
+    const idCheck = uuidParamSchema.safeParse(req.params.id);
+    if (!idCheck.success) {
+      return res.status(400).json({ error: 'Invalid product ID.' });
+    }
+    const id = idCheck.data;
     const parsed = productUpdateSchema.safeParse(req.body);
     if (!parsed.success) {
       return res
@@ -1152,7 +1301,11 @@ app.delete(
   '/api/admin/products/:id',
   requireOwnerAuth,
   async (req: AuthRequest, res: Response) => {
-    const id = String(req.params.id || '');
+    const idCheck = uuidParamSchema.safeParse(req.params.id);
+    if (!idCheck.success) {
+      return res.status(400).json({ error: 'Invalid product ID.' });
+    }
+    const id = idCheck.data;
     try {
       const deleted = await db
         .delete(products)
@@ -1227,7 +1380,11 @@ app.delete(
   '/api/admin/variants/:id',
   requireOwnerAuth,
   async (req: AuthRequest, res: Response) => {
-    const id = String(req.params.id || '');
+    const idCheck = uuidParamSchema.safeParse(req.params.id);
+    if (!idCheck.success) {
+      return res.status(400).json({ error: 'Invalid variant ID.' });
+    }
+    const id = idCheck.data;
     try {
       const deleted = await db
         .delete(productVariants)
@@ -1343,7 +1500,15 @@ app.get(
   requireOwnerAuth,
   async (req: AuthRequest, res: Response) => {
     try {
-      const statusFilter = String(req.query.status || '').trim();
+      const rawStatus = String(req.query.status || '').trim();
+      let statusFilter = '';
+      if (rawStatus) {
+        const statusCheck = z.enum(ORDER_STATUSES).safeParse(rawStatus);
+        if (!statusCheck.success) {
+          return res.status(400).json({ error: 'Invalid order status filter.' });
+        }
+        statusFilter = statusCheck.data;
+      }
       const orderRows = statusFilter
         ? await db
             .select()
@@ -1385,7 +1550,11 @@ app.patch(
   '/api/admin/orders/:id/status',
   requireOwnerAuth,
   async (req: AuthRequest, res: Response) => {
-    const id = String(req.params.id || '');
+    const idCheck = uuidParamSchema.safeParse(req.params.id);
+    if (!idCheck.success) {
+      return res.status(400).json({ error: 'Invalid order ID.' });
+    }
+    const id = idCheck.data;
     const parsed = orderStatusUpdateSchema.safeParse(req.body);
     if (!parsed.success) {
       return res
@@ -1695,6 +1864,11 @@ app.post(
 
 // Serve uploaded images safely
 app.use('/uploads', express.static(uploadsDir));
+
+// Return JSON 404 for unknown API paths instead of falling through to SPA HTML
+app.use('/api', (_req: Request, res: Response) => {
+  res.status(404).json({ error: 'API endpoint not found.' });
+});
 
 async function startServer() {
   const port = Number(process.env.PORT || 3000);

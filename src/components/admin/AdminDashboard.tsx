@@ -10,6 +10,7 @@ import {
   Users,
 } from 'lucide-react';
 import { useStore } from '../../context/StoreContext.tsx';
+import { adminFetch } from '../../lib/adminApi.ts';
 import type {
   AdminCustomer,
   AdminOrder,
@@ -61,20 +62,23 @@ export function AdminDashboard({
     setError(null);
     try {
       const token = await getToken();
-      if (!token) throw new Error('Session expired');
-      const headers = { Authorization: `Bearer ${token}` };
 
       const [dashRes, prodRes, catRes, ordRes, custRes, movRes, setRes] =
         await Promise.all([
-          fetch('/api/admin/dashboard', { headers }),
-          fetch('/api/admin/products', { headers }),
-          fetch('/api/admin/categories', { headers }),
-          fetch('/api/admin/orders', { headers }),
-          fetch('/api/admin/customers', { headers }),
-          fetch('/api/admin/inventory/movements', { headers }),
-          fetch('/api/admin/settings', { headers }),
+          adminFetch('/api/admin/dashboard', {}, token),
+          adminFetch('/api/admin/products', {}, token),
+          adminFetch('/api/admin/categories', {}, token),
+          adminFetch('/api/admin/orders', {}, token),
+          adminFetch('/api/admin/customers', {}, token),
+          adminFetch('/api/admin/inventory/movements', {}, token),
+          adminFetch('/api/admin/settings', {}, token),
         ]);
 
+      const responses = [dashRes, prodRes, catRes, ordRes, custRes, movRes, setRes];
+      if (responses.some((r) => r.status === 401)) {
+        await onSignOut();
+        return;
+      }
       if (!dashRes.ok) throw new Error('Unable to load owner dashboard');
 
       const [dashJson, prodJson, catJson, ordJson, custJson, movJson, setJson] =

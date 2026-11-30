@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Lock, Menu, Search, ShoppingBag, X } from 'lucide-react';
+import { Menu, Search, ShoppingBag, X } from 'lucide-react';
 import { useStore } from '../../context/StoreContext.tsx';
 
 export function Header() {
@@ -145,19 +145,6 @@ export function Header() {
               {lang === 'fr' ? 'AR' : 'FR'}
             </button>
 
-            <a
-              href="/admin"
-              onClick={(e) => {
-                e.preventDefault();
-                handleNav('/admin');
-              }}
-              title={t.nav.owner}
-              className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[#242424] hover:text-[#111111] border border-transparent hover:border-[#EAEAEA] transition-colors whitespace-nowrap shrink-0"
-            >
-              <Lock className="w-3.5 h-3.5" />
-              <span>{t.nav.owner}</span>
-            </a>
-
             <button
               type="button"
               onClick={() => setIsCartOpen(true)}
@@ -212,17 +199,6 @@ export function Header() {
                 {item.label}
               </a>
             ))}
-            <a
-              href="/admin"
-              onClick={(e) => {
-                e.preventDefault();
-                handleNav('/admin');
-              }}
-              className="flex items-center gap-2 py-2.5 text-sm font-medium text-[#242424]"
-            >
-              <Lock className="w-4 h-4" />
-              <span>{t.nav.owner}</span>
-            </a>
           </div>
         )}
       </header>

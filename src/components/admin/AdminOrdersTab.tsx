@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { Printer, Search, X } from 'lucide-react';
 import type { AdminOrder, Language } from '../../types/store.ts';
+import { adminFetch } from '../../lib/adminApi.ts';
 import { formatDzd } from '../../lib/i18n.ts';
 import { ORDER_STATUSES, type OrderStatus } from '../../lib/validations.ts';
 
@@ -55,14 +56,15 @@ export function AdminOrdersTab({
     setError(null);
     try {
       const token = await getToken();
-      const res = await fetch(`/api/admin/orders/${selectedOrder.id}/status`, {
-        method: 'PATCH',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
+      const res = await adminFetch(
+        `/api/admin/orders/${selectedOrder.id}/status`,
+        {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ status: nextStatus, note: statusNote }),
         },
-        body: JSON.stringify({ status: nextStatus, note: statusNote }),
-      });
+        token
+      );
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Status update failed');
       await onReload();
