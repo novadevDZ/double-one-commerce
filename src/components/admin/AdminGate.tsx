@@ -40,9 +40,11 @@ export function AdminGate() {
         const tokenToUse =
           tokenOverride !== undefined ? tokenOverride : sessionToken;
         const res = await adminFetch('/api/admin/auth-status', {}, tokenToUse);
-        if (!res.ok) throw new Error('Unable to verify access status.');
-        const data: AuthStatusResponse = await res.json();
-        setStatus(data);
+        const data = await res.json().catch(() => null);
+        if (!res.ok) {
+          throw new Error(data?.error || 'Unable to verify access status.');
+        }
+        setStatus(data as AuthStatusResponse);
       } catch (err) {
         setAuthError(
           err instanceof Error ? err.message : 'Authentication check failed.'

@@ -1,7 +1,11 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { count, eq } from 'drizzle-orm';
 import { migrate } from 'drizzle-orm/node-postgres/migrator';
 import { db, hasDatabaseConfig, pool } from './index.ts';
+import { hashPassword } from '../lib/password.ts';
 import {
   addresses,
   categories,
@@ -15,6 +19,7 @@ import {
   products,
   productVariants,
   storeSettings,
+  users,
 } from './schema.ts';
 
 export async function seedDatabase(options?: { forceDemoOrders?: boolean }) {
@@ -533,7 +538,14 @@ export async function ensureSeededOnce(): Promise<void> {
           "SELECT to_regclass('public.categories') AS tbl"
         );
         if (!reg.rows[0]?.tbl) {
-          const migrationsFolder = path.resolve(process.cwd(), 'drizzle');
+          const cwdDrizzle = path.resolve(process.cwd(), 'drizzle');
+          const relDrizzle = path.resolve(
+            path.dirname(fileURLToPath(import.meta.url)),
+            '../../drizzle'
+          );
+          const migrationsFolder = fs.existsSync(cwdDrizzle)
+            ? cwdDrizzle
+            : relDrizzle;
           await migrate(db, { migrationsFolder });
         }
         await pool.query(`
@@ -548,6 +560,30 @@ export async function ensureSeededOnce(): Promise<void> {
         const [{ value }] = await db.select({ value: count() }).from(categories);
         if (value === 0) {
           await seedDatabase();
+        }
+        const envEmail = process.env.OWNER_EMAIL?.trim().toLowerCase();
+        const envPassword = process.env.OWNER_PASSWORD?.trim();
+        if (envEmail && envPassword) {
+          const existingOwners = await db
+            .select()
+            .from(users)
+            .where(eq(users.role, 'owner'));
+          if (existingOwners.length === 0) {
+            const passwordHash = await hashPassword(envPassword);
+            await db.insert(users).values({
+              uid: `owner-${crypto.randomUUID()}`,
+              email: envEmail,
+              displayName: 'DOUBLE ONE Owner',
+              passwordHash,
+              role: 'owner',
+            });
+          } else if (!existingOwners[0].passwordHash) {
+            const passwordHash = await hashPassword(envPassword);
+            await db
+              .update(users)
+              .set({ passwordHash, updatedAt: new Date() })
+              .where(eq(users.id, existingOwners[0].id));
+          }
         }
       } catch (err) {
         seedPromise = null;

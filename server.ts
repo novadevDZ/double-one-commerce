@@ -6,7 +6,7 @@ import express from 'express';
 import type { Request, Response } from 'express';
 import { and, asc, desc, eq, gt, inArray, lt, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
-import { db } from './src/db/index.ts';
+import { db, hasDatabaseConfig } from './src/db/index.ts';
 import {
   addresses,
   adminSessions,
@@ -177,7 +177,33 @@ async function fetchFullProducts(onlyPublished: boolean) {
 // PUBLIC STOREFRONT ENDPOINTS
 // ============================================================================
 
+app.get('/api/health', async (_req: Request, res: Response) => {
+  const databaseConfigured = hasDatabaseConfig();
+  if (!databaseConfigured) {
+    return res.status(503).json({
+      ok: false,
+      databaseConfigured: false,
+      error: 'DATABASE_URL is not configured in environment variables.',
+    });
+  }
+  try {
+    await ensureSeededOnce();
+    return res.json({ ok: true, databaseConfigured: true });
+  } catch {
+    return res.status(503).json({
+      ok: false,
+      databaseConfigured: true,
+      error: 'Database connection or initialization failed.',
+    });
+  }
+});
+
 app.get('/api/storefront/bootstrap', async (_req: Request, res: Response) => {
+  if (!hasDatabaseConfig()) {
+    return res.status(503).json({
+      error: 'Database is not configured. Set DATABASE_URL in environment variables.',
+    });
+  }
   try {
     await ensureSeededOnce();
     const [settingsRows, catRows, fullProducts] = await Promise.all([
@@ -693,6 +719,11 @@ async function createOwnerSession(userId: number): Promise<string> {
 }
 
 app.get('/api/admin/auth-status', async (req: Request, res: Response) => {
+  if (!hasDatabaseConfig()) {
+    return res.status(503).json({
+      error: 'Database is not configured. Set DATABASE_URL in environment variables.',
+    });
+  }
   try {
     await ensureSeededOnce();
     const existingOwners = await db
@@ -837,6 +868,11 @@ app.post('/api/admin/claim-owner', async (req: Request, res: Response) => {
 });
 
 app.post('/api/admin/login', async (req: Request, res: Response) => {
+  if (!hasDatabaseConfig()) {
+    return res.status(503).json({
+      error: 'Database is not configured. Set DATABASE_URL in environment variables.',
+    });
+  }
   const clientIp = req.ip || 'unknown';
   const rawEmail =
     typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
@@ -882,31 +918,48 @@ app.post('/api/admin/login', async (req: Request, res: Response) => {
       }
 
       if (!owner) {
+        const syncedHash = await hashPassword(envPassword);
         const [inserted] = await db
           .insert(users)
           .values({
             uid: `owner-${crypto.randomUUID()}`,
             email: callerEmail,
             displayName: 'DOUBLE ONE Owner',
+            passwordHash: syncedHash,
             role: 'owner',
           })
           .returning();
         owner = inserted;
-      } else if (owner.email.toLowerCase() !== callerEmail) {
-        if (ownerEmailEnv) {
-          // Sync authoritative env OWNER_EMAIL and invalidate prior sessions
-          await db
-            .delete(adminSessions)
-            .where(eq(adminSessions.userId, owner.id));
+      } else {
+        const emailChanged = owner.email.toLowerCase() !== callerEmail;
+        if (emailChanged && !ownerEmailEnv) {
+          await recordAuthFailure(clientIp, callerEmail);
+          return res.status(401).json({ error: 'Invalid owner credentials.' });
+        }
+
+        const hashValid = owner.passwordHash
+          ? await verifyPassword(envPassword, owner.passwordHash)
+          : false;
+
+        if (emailChanged || !hashValid) {
+          if (emailChanged) {
+            await db
+              .delete(adminSessions)
+              .where(eq(adminSessions.userId, owner.id));
+          }
+          const syncedHash = hashValid
+            ? owner.passwordHash
+            : await hashPassword(envPassword);
           const [updated] = await db
             .update(users)
-            .set({ email: callerEmail, updatedAt: new Date() })
+            .set({
+              email: callerEmail,
+              passwordHash: syncedHash,
+              updatedAt: new Date(),
+            })
             .where(eq(users.id, owner.id))
             .returning();
           owner = updated;
-        } else {
-          await recordAuthFailure(clientIp, callerEmail);
-          return res.status(401).json({ error: 'Invalid owner credentials.' });
         }
       }
     } else {

@@ -7,8 +7,14 @@ declare global {
 }
 
 function getValidDatabaseUrl(): string | undefined {
-  const url = process.env.DATABASE_URL?.trim();
+  let url = process.env.DATABASE_URL?.trim();
   if (!url) return undefined;
+  if (
+    (url.startsWith('"') && url.endsWith('"')) ||
+    (url.startsWith("'") && url.endsWith("'"))
+  ) {
+    url = url.slice(1, -1).trim();
+  }
   if (url.startsWith('postgres://') || url.startsWith('postgresql://')) {
     return url;
   }
@@ -25,6 +31,7 @@ export function hasDatabaseConfig(): boolean {
 export const createPool = () => {
   if (!global._postgresPool) {
     const databaseUrl = getValidDatabaseUrl();
+    const maxConnections = process.env.VERCEL === '1' ? 3 : 10;
 
     if (databaseUrl) {
       const isLocalhost =
@@ -32,7 +39,7 @@ export const createPool = () => {
       global._postgresPool = new Pool({
         connectionString: databaseUrl,
         ssl: isLocalhost ? false : { rejectUnauthorized: false },
-        max: 10,
+        max: maxConnections,
         connectionTimeoutMillis: 15000,
       });
     } else {
@@ -41,7 +48,7 @@ export const createPool = () => {
         user: process.env.SQL_USER,
         password: process.env.SQL_PASSWORD,
         database: process.env.SQL_DB_NAME,
-        max: 10,
+        max: maxConnections,
         connectionTimeoutMillis: 15000,
       });
     }
