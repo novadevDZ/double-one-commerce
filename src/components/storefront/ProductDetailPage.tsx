@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { ArrowLeft, Check, Minus, Plus, Truck } from 'lucide-react';
 import { useStore } from '../../context/StoreContext.tsx';
 import { formatDzd } from '../../lib/i18n.ts';
+import { resolveAbsoluteUrl, usePageSeo, type PageSeoConfig } from '../../lib/seo.ts';
 import type { Product, ProductVariant } from '../../types/store.ts';
 import { SafeImage } from '../shared/SafeImage.tsx';
 import { ProductCard } from './ProductCard.tsx';
@@ -97,6 +98,52 @@ export function ProductDetailPage({ slug }: { slug: string }) {
       setQuantity(Math.max(1, activeVariant.availableQuantity));
     }
   }, [activeVariant, quantity]);
+
+  const productSeo = useMemo<PageSeoConfig | null>(() => {
+    if (!product) return null;
+    const isAr = lang === 'ar';
+    const titleName = isAr ? product.nameAr : product.nameFr;
+    const rawDesc = isAr ? product.descriptionAr : product.descriptionFr;
+    const description =
+      rawDesc.length > 155 ? `${rawDesc.slice(0, 152)}...` : rawDesc;
+    const primaryImage =
+      product.images[0]?.url ||
+      '/src/assets/images/hero_streetwear_campaign_1796044281872.jpg';
+    const price = activeVariant?.priceOverrideDzd ?? product.basePriceDzd;
+
+    return {
+      title: `${titleName} — DOUBLE ONE`,
+      description,
+      image: primaryImage,
+      ogType: 'product',
+      robots: 'index, follow',
+      canonicalPath: `/product/${product.slug}`,
+      jsonLd: {
+        '@context': 'https://schema.org',
+        '@type': 'Product',
+        name: titleName,
+        description,
+        image: [resolveAbsoluteUrl(primaryImage)],
+        sku: activeVariant?.sku || product.variants[0]?.sku || product.slug,
+        brand: {
+          '@type': 'Brand',
+          name: 'DOUBLE ONE',
+        },
+        offers: {
+          '@type': 'Offer',
+          url: resolveAbsoluteUrl(`/product/${product.slug}`),
+          priceCurrency: 'DZD',
+          price: String(price),
+          availability:
+            product.totalAvailable > 0
+              ? 'https://schema.org/InStock'
+              : 'https://schema.org/OutOfStock',
+        },
+      },
+    };
+  }, [product, lang, activeVariant]);
+
+  usePageSeo(productSeo);
 
   const handleSelectColor = (colorFr: string) => {
     setSelectedColor(colorFr);

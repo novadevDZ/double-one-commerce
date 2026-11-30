@@ -1918,6 +1918,96 @@ app.post(
 // Serve uploaded images safely
 app.use('/uploads', express.static(uploadsDir));
 
+function getPublicBaseUrl(req: Request): string {
+  const configured = process.env.APP_URL?.trim().replace(/\/+$/, '');
+  if (
+    configured &&
+    (configured.startsWith('https://') || configured.startsWith('http://'))
+  ) {
+    return configured;
+  }
+  const host = (
+    req.get('x-forwarded-host') ||
+    req.get('host') ||
+    'localhost:3000'
+  )
+    .split(',')[0]
+    .trim();
+  const proto =
+    String(req.headers['x-forwarded-proto'] || req.protocol || 'https')
+      .split(',')[0]
+      .trim() || 'https';
+  return `${proto}://${host}`;
+}
+
+app.get('/robots.txt', (req: Request, res: Response) => {
+  const baseUrl = getPublicBaseUrl(req);
+  res.type('text/plain').send(
+    [
+      'User-agent: *',
+      'Allow: /',
+      'Disallow: /admin',
+      'Disallow: /api/',
+      'Disallow: /checkout',
+      'Disallow: /order-confirmed',
+      `Sitemap: ${baseUrl}/sitemap.xml`,
+      '',
+    ].join('\n')
+  );
+});
+
+app.get('/sitemap.xml', async (req: Request, res: Response) => {
+  const baseUrl = getPublicBaseUrl(req);
+  const escapeXml = (str: string) =>
+    str
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&apos;');
+
+  try {
+    let productRows: Array<{ slug: string; updatedAt: Date }> = [];
+    if (hasDatabaseConfig()) {
+      await ensureSeededOnce();
+      productRows = await db
+        .select({ slug: products.slug, updatedAt: products.updatedAt })
+        .from(products)
+        .where(eq(products.isPublished, true));
+    }
+
+    const staticUrls = [
+      { loc: `${baseUrl}/`, changefreq: 'daily', priority: '1.0' },
+      { loc: `${baseUrl}/shop`, changefreq: 'daily', priority: '0.9' },
+    ];
+
+    const productUrls = productRows.map((p) => ({
+      loc: `${baseUrl}/product/${encodeURIComponent(p.slug)}`,
+      lastmod: new Date(p.updatedAt).toISOString().split('T')[0],
+      changefreq: 'weekly',
+      priority: '0.8',
+    }));
+
+    const entries = [...staticUrls, ...productUrls]
+      .map(
+        (u) =>
+          `  <url>\n    <loc>${escapeXml(u.loc)}</loc>${
+            'lastmod' in u && u.lastmod ? `\n    <lastmod>${u.lastmod}</lastmod>` : ''
+          }\n    <changefreq>${u.changefreq}</changefreq>\n    <priority>${u.priority}</priority>\n  </url>`
+      )
+      .join('\n');
+
+    res
+      .type('application/xml')
+      .send(
+        `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${entries}\n</urlset>`
+      );
+  } catch (error) {
+    console.error('Sitemap generation failed:', error);
+    res.status(500).type('text/plain').send('Unable to generate sitemap');
+  }
+});
+
 // Return JSON 404 for unknown API paths instead of falling through to SPA HTML
 app.use('/api', (_req: Request, res: Response) => {
   res.status(404).json({ error: 'API endpoint not found.' });

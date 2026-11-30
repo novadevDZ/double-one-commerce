@@ -9,11 +9,19 @@
   },
   "rewrites": [
     {
+      "source": "/robots.txt",
+      "destination": "/api"
+    },
+    {
+      "source": "/sitemap.xml",
+      "destination": "/api"
+    },
+    {
       "source": "/api/(.*)",
       "destination": "/api"
     },
     {
-      "source": "/((?!api/|assets/|src/assets/|uploads/).*)",
+      "source": "/((?!api/|assets/|src/assets/|uploads/|robots\\.txt|sitemap\\.xml).*)",
       "destination": "/index.html"
     }
   ]
