@@ -94,7 +94,16 @@ export function Header() {
                   className="h-7 w-auto object-contain"
                 />
               ) : (
-                <span>{settings?.storeName || 'DOUBLE ONE'}</span>
+                <span className="inline-flex items-center gap-2.5">
+                  <img
+                    src="/favicon.svg"
+                    alt=""
+                    aria-hidden="true"
+                    referrerPolicy="no-referrer"
+                    className="w-6 h-6 sm:w-7 sm:h-7 shrink-0"
+                  />
+                  <span>{settings?.storeName || 'DOUBLE ONE'}</span>
+                </span>
               )}
             </a>
           </div>

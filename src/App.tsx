@@ -97,6 +97,7 @@ function AppRouter() {
         name: 'DOUBLE ONE',
         alternateName: 'DOUBLE ONE CLOTHING',
         url: window.location.origin,
+        logo: resolveAbsoluteUrl('/icon-512.png'),
         image: resolveAbsoluteUrl(
           '/src/assets/images/hero_streetwear_campaign_1796044281872.jpg'
         ),

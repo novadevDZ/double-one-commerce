@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <rect width="64" height="64" rx="10" fill="#111111" />
+  <rect x="2.5" y="2.5" width="59" height="59" rx="7.5" stroke="#FFFFFF" stroke-opacity="0.16" stroke-width="1" />
+  <!-- Left architectural "1" -->
+  <path d="M16 20H22L26 16V48H19V25H16V20Z" fill="#FFFFFF" />
+  <!-- Right architectural "1" -->
+  <path d="M34 20H40L44 16V48H37V25H34V20Z" fill="#FFFFFF" />
+  <!-- Minimalist streetwear baseline accent -->
+  <rect x="16" y="51" width="32" height="2" fill="#FFFFFF" fill-opacity="0.85" />
+</svg>
