@@ -1,0 +1,6 @@
+{
+  "name": "DOUBLE ONE",
+  "description": "DOUBLE ONE CLOTHING — Algerian Streetwear E-Commerce Storefront & Private Owner Management System (Bab Ezzouar, Algiers).",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
